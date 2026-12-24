@@ -1,0 +1,15 @@
+\begin{appendices}
+\section{Превођење и покретање}
+Потребни су GCC, Open MPI, Make, Python 3 и процесор са подршком за AVX2 и FMA.
+\begin{minted}[fontsize=\footnotesize,frame=lines]{bash}
+make            # prevodi sve verzije u build/
+make test       # poredi sve verzije sa sekvencijalnom
+make bench      # merenja (oko 6 minuta), results/merenja.csv
+
+./build/lbm_seq --nx 2048 --ny 1024 --steps 100 --kernel avx2
+OMP_NUM_THREADS=8 ./build/lbm_omp --nx 2048 --ny 1024 --steps 100 --kernel avx2
+OMP_NUM_THREADS=1 mpirun -np 8 ./build/lbm_mpi --nx 2048 --ny 1024 \
+    --steps 100 --kernel avx2
+\end{minted}
+Сва појединачна мерења налазе се у директоријуму \texttt{results} уз изворни код.
+\end{appendices}

@@ -1,0 +1,19 @@
+\definecolor{s1}{HTML}{257DE0}
+\definecolor{s2}{HTML}{F47230}
+\definecolor{s3}{HTML}{00B894}
+\definecolor{s4}{HTML}{F2A600}
+\definecolor{s5}{HTML}{EE7FAC}
+\definecolor{ink2}{HTML}{666666}
+\pgfplotsset{
+  rad/.style={
+    width=0.92\linewidth, height=7cm, grid=major,
+    grid style={black!10, line width=0.4pt}, axis lines=left,
+    axis line style={black!35}, tick style={black!35},
+    tick label style={font=\small, text=ink2}, label style={font=\small, text=ink2},
+    legend style={draw=none, font=\small, cells={anchor=west}},
+    every axis plot/.append style={line width=1.4pt, mark size=2.6pt},
+    title style={font=\small\bfseries}},
+  c1/.style={s1, mark=*}, c2/.style={s2, mark=square*}, c3/.style={s3, mark=triangle*},
+  c4/.style={s4, mark=diamond*}, c5/.style={s5, mark=pentagon*},
+  ideal/.style={black!45, dashed, mark=none, line width=0.9pt},
+}

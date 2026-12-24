@@ -1,0 +1,14 @@
+verzija,najveca_razlika,prolaz
+AoS,2.580e-14,da
+AVX2,4.066e-14,da
+auto,3.335e-14,da
+avx2u,4.066e-14,da
+avx2nt,4.066e-14,da
+OpenMP 2,0.000e+00,da
+OpenMP 7,0.000e+00,da
+OpenMP 16,0.000e+00,da
+MPI 1,0.000e+00,da
+MPI 2,0.000e+00,da
+MPI 5,0.000e+00,da
+MPI 8,0.000e+00,da
+MPI 2 x OpenMP 4,0.000e+00,da

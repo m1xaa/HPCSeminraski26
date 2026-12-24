@@ -1,0 +1,90 @@
+\section{Имплементација}
+Програм је написан у језику C. Све верзије деле исте граничне услове и иста рачунска језгра, а разликују се у подели посла. Тако разлике у мерењима потичу од паралелизације, а не од различитих алгоритама.
+
+\subsection{Секвенцијална верзија}
+Користе се два низа, један за текући и један за наредни корак. Пренос и судар су спојени у један пролаз: ћелија чита вредности од суседа (\textit{pull} поступак), рачуна судар и уписује резултат у други низ. Тиме се меморија пролази једном по кораку.
+
+Испитана су два распореда података:
+\begin{itemize}
+    \item \textbf{AoS} (\textit{array of structures}), \cinline{f[y][x][q]}: девет вредности једне ћелије је заједно;
+    \item \textbf{SoA} (\textit{structure of arrays}), овде по редовима мреже, \cinline{f[y][q][x]}: вредности истог смера за цео ред су заједно.
+\end{itemize}
+SoA распоред омогућава да се једном инструкцијом учитају вредности истог смера за више суседних ћелија. Редослед смерова је изабран тако да су смерови са истом $y$ компонентом узастопни, што касније поједностављује MPI комуникацију. Редови су поравнати на 64 бајта и допуњени тако да се низови различитих смерова не пресликавају у исте скупове L1 кеша.
+
+Чврсте ћелије у сваком реду чине један непрекидан интервал. Језгро се зато позива само за делове реда са флуидом, па у главној петљи нема гранања (изворни код \ref{code:steprow}).
+
+\begin{ccode}{Обрада једног реда мреже}{code:steprow}
+void step_row(const grid_t *g, double *src, double *dst, int y,
+              double omega, kernel_fn k) {
+    int nx = g->nx, s0 = g->s0[y], s1 = g->s1[y];
+    if (s0 == s1) {                     /* red bez cvrstih celija */
+        k(g, src, dst, y, 1, nx - 1, omega);
+    } else if (s1 - s0 == nx) {         /* zid kanala */
+        bounce(g, src, dst, y);
+        return;
+    } else {                            /* red koji sece krug */
+        k(g, src, dst, y, 1, s0, omega);
+        bounce(g, src, dst, y);
+        k(g, src, dst, y, s1, nx - 1, omega);
+    }
+    open_boundary(g, src, dst, y, omega, 0);
+    open_boundary(g, src, dst, y, omega, 1);
+}
+\end{ccode}
+
+\subsection{SIMD и паралелизам на нивоу инструкција}
+Направљено је пет варијанти језгра над SoA распоредом:
+\begin{itemize}
+    \item \texttt{scalar}: без векторизације, полазна тачка за поређење;
+    \item \texttt{auto}: исти изворни код, али преводилац сме да векторизује петљу;
+    \item \texttt{avx2}: ручно писано помоћу AVX2 и FMA инструкција, по четири ћелије одједном;
+    \item \texttt{avx2u}: \texttt{avx2} са петљом одмотаном два пута;
+    \item \texttt{avx2nt}: \texttt{avx2} са уписом мимо кеша (\textit{streaming store}), који избегава учитавање одредишта.
+\end{itemize}
+
+Паралелизам на нивоу инструкција (ILP) користи се на два начина. Збир девет вредности рачуна се у облику стабла, а не редом, чиме се скраћује ланац зависних операција. Одмотавањем петље у истој итерацији добијају се две независне групе инструкција. Изворни код \ref{code:avx} приказује део ручно писаног језгра.
+
+\begin{ccode}{Део AVX2 језгра: густина, брзина и релаксација}{code:avx}
+V s48 = ADD(f4, f8), s57 = ADD(f5, f7), s45 = ADD(f4, f5);
+V s78 = ADD(f7, f8);
+V rho = ADD(ADD(ADD(f0, ADD(f1, f2)), ADD(f3, f6)), ADD(s48, s57));
+V inv = _mm256_div_pd(one, rho);
+V ux = MUL(ADD(SUB(f1, f2), SUB(s48, s57)), inv);
+V uy = MUL(ADD(SUB(f3, f6), SUB(s45, s78)), inv);
+V base = FNMA(c15, FMA(ux, ux, MUL(uy, uy)), one);
+/* ... */
+STORE(c.o[1] + (X), FMA(keep, f1, ADD(ex, dx)));
+STORE(c.o[2] + (X), FMA(keep, f2, SUB(ex, dx)));
+\end{ccode}
+
+\subsection{OpenMP верзија}
+Нити деле редове мреже (изворни код \ref{code:omp}). Пошто се чита из једног, а уписује у други низ, редови су међусобно независни и није потребно закључавање. Паралелни регион се отвара једном за целу симулацију, а имплицитна баријера на крају \texttt{omp for} петље раздваја кораке. Почетне вредности такође уписују нити, са истом поделом редова.
+
+\begin{ccode}{Главна петља OpenMP верзије}{code:omp}
+#pragma omp parallel
+for (int s = 0; s < p.steps; s++) {
+    double *src = g.f[s & 1], *dst = g.f[!(s & 1)];
+    #pragma omp for schedule(runtime)
+    for (int y = 1; y <= g.rows; y++)
+        step_row(&g, src, dst, y, p.omega, k);
+}
+\end{ccode}
+
+\subsection{MPI верзија}
+Мрежа је подељена на хоризонталне траке приближно једнаке висине, по једну за сваки процес. Свака трака има по један помоћни ред са горње и доње стране. У сваком кораку процес суседима шаље само три смера која прелазе границу. Захваљујући редоследу смерова они су узастопни у меморији, па је довољна једна порука по суседу, без паковања.
+
+Комуникација је неблокирајућа и преклапа се са рачунањем (изворни код \ref{code:mpi}): док поруке путују, рачунају се унутрашњи редови, а два гранична реда тек после пријема. Ако је \texttt{OMP\_NUM\_THREADS} већи од један, унутрашње редове деле OpenMP нити, што даје хибридну верзију.
+
+\begin{ccode}{Размена граничних редова и рачунање у MPI верзији}{code:mpi}
+MPI_Irecv(row(&g, src, 0, 3), cnt, MPI_DOUBLE, down, 0, comm, &r[0]);
+MPI_Irecv(row(&g, src, rows + 1, 6), cnt, MPI_DOUBLE, up, 1, comm, &r[1]);
+MPI_Isend(row(&g, src, rows, 3), cnt, MPI_DOUBLE, up, 0, comm, &r[2]);
+MPI_Isend(row(&g, src, 1, 6), cnt, MPI_DOUBLE, down, 1, comm, &r[3]);
+
+#pragma omp parallel for schedule(static)
+for (int y = 2; y < rows; y++) step_row(&g, src, dst, y, p.omega, k);
+
+MPI_Waitall(4, r, MPI_STATUSES_IGNORE);
+step_row(&g, src, dst, 1, p.omega, k);
+if (rows > 1) step_row(&g, src, dst, rows, p.omega, k);
+\end{ccode}
